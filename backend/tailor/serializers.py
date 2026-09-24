@@ -1,4 +1,5 @@
 from decimal import Decimal
+import re
 
 from django.db import transaction
 from rest_framework import serializers
@@ -64,6 +65,20 @@ class CustomerSerializer(serializers.ModelSerializer):
             "measurement",
         ]
         read_only_fields = ["id", "serial_number", "created_at"]
+
+    def validate_phone(self, value):
+        digits = "".join(ch for ch in (value or "") if ch.isdigit())
+        if digits.startswith("92") and len(digits) >= 12:
+            digits = digits[2:]
+        if digits.startswith("0"):
+            local = digits
+        else:
+            local = f"0{digits}" if digits else ""
+        if not re.fullmatch(r"03\d{9}", local):
+            raise serializers.ValidationError(
+                "Enter a valid Pakistani mobile number (03XXXXXXXXX)."
+            )
+        return local
 
     def create(self, validated_data):
         measurement_data = validated_data.pop("measurement", None)

@@ -7,6 +7,10 @@ from .models import (
     Order,
     OrderItem,
     OrderMeasurement,
+    Supplier,
+    SupplierPayment,
+    SupplierRate,
+    SupplierSuitEntry,
 )
 
 
@@ -17,6 +21,21 @@ class OrderItemInline(admin.TabularInline):
 
 class OrderMeasurementInline(admin.StackedInline):
     model = OrderMeasurement
+    extra = 0
+
+
+class SupplierRateInline(admin.TabularInline):
+    model = SupplierRate
+    extra = 0
+
+
+class SupplierPaymentInline(admin.TabularInline):
+    model = SupplierPayment
+    extra = 0
+
+
+class SupplierSuitEntryInline(admin.TabularInline):
+    model = SupplierSuitEntry
     extra = 0
 
 
@@ -74,8 +93,8 @@ class OrderMeasurementAdmin(admin.ModelAdmin):
 
 @admin.register(OrderItem)
 class OrderItemAdmin(admin.ModelAdmin):
-    list_display = ("order", "item_name", "item_type", "qty", "rate", "amount")
-    list_filter = ("item_type",)
+    list_display = ("order", "item_name", "item_type", "qty", "rate", "amount", "supplier")
+    list_filter = ("item_type", "supplier")
 
 
 @admin.register(CatalogItem)
@@ -92,3 +111,50 @@ class CatalogItemAdmin(admin.ModelAdmin):
     search_fields = ("name", "code")
     readonly_fields = ("code", "created_at")
     ordering = ("sort_order", "id")
+
+
+@admin.register(Supplier)
+class SupplierAdmin(admin.ModelAdmin):
+    list_display = (
+        "serial_number",
+        "name",
+        "supplier_type",
+        "default_rate_per_suit",
+        "phone",
+        "is_active",
+    )
+    list_filter = ("supplier_type", "is_active")
+    search_fields = ("serial_number", "name", "phone")
+    readonly_fields = ("serial_number", "created_at")
+    inlines = [SupplierRateInline, SupplierPaymentInline, SupplierSuitEntryInline]
+
+
+@admin.register(SupplierRate)
+class SupplierRateAdmin(admin.ModelAdmin):
+    list_display = ("supplier", "item_type", "rate")
+    list_filter = ("item_type",)
+    search_fields = ("supplier__name", "supplier__serial_number")
+
+
+@admin.register(SupplierPayment)
+class SupplierPaymentAdmin(admin.ModelAdmin):
+    list_display = ("date", "supplier", "amount", "method", "created_by")
+    list_filter = ("method",)
+    date_hierarchy = "date"
+    search_fields = ("supplier__name", "supplier__serial_number", "note")
+
+
+@admin.register(SupplierSuitEntry)
+class SupplierSuitEntryAdmin(admin.ModelAdmin):
+    list_display = (
+        "date",
+        "supplier",
+        "item_type",
+        "qty",
+        "rate",
+        "amount",
+        "order_item",
+    )
+    list_filter = ("item_type",)
+    date_hierarchy = "date"
+    search_fields = ("supplier__name", "supplier__serial_number")

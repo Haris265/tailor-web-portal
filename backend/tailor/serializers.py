@@ -12,9 +12,28 @@ from .models import (
     Order,
     OrderItem,
     OrderMeasurement,
+    Supplier,
+    SupplierPayment,
+    SupplierRate,
+    SupplierSuitEntry,
 )
 
 MEASUREMENT_FIELDS = MeasurementFieldsMixin.measurement_field_names()
+
+
+def normalize_pakistani_phone(value):
+    digits = "".join(ch for ch in (value or "") if ch.isdigit())
+    if digits.startswith("92") and len(digits) >= 12:
+        digits = digits[2:]
+    if digits.startswith("0"):
+        local = digits
+    else:
+        local = f"0{digits}" if digits else ""
+    if not re.fullmatch(r"03\d{9}", local):
+        raise serializers.ValidationError(
+            "Enter a valid Pakistani mobile number (03XXXXXXXXX)."
+        )
+    return local
 
 
 class CatalogItemSerializer(serializers.ModelSerializer):
@@ -67,18 +86,7 @@ class CustomerSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "serial_number", "created_at"]
 
     def validate_phone(self, value):
-        digits = "".join(ch for ch in (value or "") if ch.isdigit())
-        if digits.startswith("92") and len(digits) >= 12:
-            digits = digits[2:]
-        if digits.startswith("0"):
-            local = digits
-        else:
-            local = f"0{digits}" if digits else ""
-        if not re.fullmatch(r"03\d{9}", local):
-            raise serializers.ValidationError(
-                "Enter a valid Pakistani mobile number (03XXXXXXXXX)."
-            )
-        return local
+        return normalize_pakistani_phone(value)
 
     def create(self, validated_data):
         measurement_data = validated_data.pop("measurement", None)
@@ -131,6 +139,7 @@ class OrderItemSerializer(serializers.ModelSerializer):
             "rate",
             "amount",
             "sort_order",
+            "supplier",
         ]
         read_only_fields = ["id", "amount"]
 
@@ -211,6 +220,7 @@ class OrderSerializer(serializers.ModelSerializer):
                 qty=qty,
                 rate=rate,
                 sort_order=item.get("sort_order", index),
+                supplier=item.get("supplier"),
             )
 
     @transaction.atomic
@@ -240,4 +250,170 @@ class OrderSerializer(serializers.ModelSerializer):
             self._replace_items(instance, items_data)
 
         instance.recalculate_totals(save=True)
+        return instance
+
+
+class SupplierRateNestedSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SupplierRate
+        fields = ["id", "item_type", "rate"]
+        read_only_fields = ["id"]
+
+    def validate_item_type(self, value):
+        code = (value or "").strip().lower()
+        if not CatalogItem.objects.filter(code=code).exists():
+            raise serializers.ValidationError(
+                "Unknown item type. Use a catalog item code."
+            )
+        return code
+
+
+class SupplierBriefSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Supplier
+        fields = [
+            "id",
+            "serial_number",
+            "name",
+            "supplier_type",
+            "default_rate_per_suit",
+        ]
+
+
+class SupplierSerializer(serializers.ModelSerializer):
+    rates = SupplierRateNestedSerializer(many=True, required=False)
+
+    class Meta:
+        model = Supplier
+        fields = [
+            "id",
+            "serial_number",
+            "name",
+            "phone",
+            "address",
+            "supplier_type",
+            "default_rate_per_suit",
+            "notes",
+            "is_active",
+            "rates",
+            "created_at",
+        ]
+        read_only_fields = ["id", "serial_number", "created_at"]
+
+    def validate_phone(self, value):
+        if not value:
+            return ""
+        return normalize_pakistani_phone(value)
+
+    def _replace_rates(self, supplier, rates_data):
+        if rates_data is None:
+            return
+        supplier.rates.all().delete()
+        seen = set()
+        for rate in rates_data:
+            item_type = rate["item_type"]
+            if item_type in seen:
+                continue
+            seen.add(item_type)
+            SupplierRate.objects.create(
+                supplier=supplier,
+                item_type=item_type,
+                rate=rate.get("rate") or Decimal("0.00"),
+            )
+
+    @transaction.atomic
+    def create(self, validated_data):
+        rates_data = validated_data.pop("rates", None)
+        supplier = Supplier.objects.create(**validated_data)
+        self._replace_rates(supplier, rates_data)
+        return supplier
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        rates_data = validated_data.pop("rates", None)
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        instance.save()
+        self._replace_rates(instance, rates_data)
+        return instance
+
+
+class SupplierPaymentSerializer(serializers.ModelSerializer):
+    supplier_detail = SupplierBriefSerializer(source="supplier", read_only=True)
+
+    class Meta:
+        model = SupplierPayment
+        fields = [
+            "id",
+            "supplier",
+            "supplier_detail",
+            "date",
+            "amount",
+            "method",
+            "note",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+    def validate_amount(self, value):
+        if value is None or value <= Decimal("0.00"):
+            raise serializers.ValidationError("Amount must be greater than zero.")
+        return value
+
+
+class SupplierSuitEntrySerializer(serializers.ModelSerializer):
+    supplier_detail = SupplierBriefSerializer(source="supplier", read_only=True)
+    amount = serializers.DecimalField(
+        max_digits=10, decimal_places=2, read_only=True
+    )
+    rate = serializers.DecimalField(
+        max_digits=10, decimal_places=2, required=False
+    )
+
+    class Meta:
+        model = SupplierSuitEntry
+        fields = [
+            "id",
+            "supplier",
+            "supplier_detail",
+            "date",
+            "item_type",
+            "qty",
+            "rate",
+            "amount",
+            "order_item",
+            "note",
+            "created_at",
+        ]
+        read_only_fields = ["id", "amount", "created_at"]
+
+    def validate_qty(self, value):
+        if value is None or value <= Decimal("0.00"):
+            raise serializers.ValidationError("Quantity must be greater than zero.")
+        return value
+
+    def _resolve_rate(self, validated_data):
+        rate = validated_data.get("rate")
+        if rate is not None:
+            return rate
+        supplier = validated_data.get("supplier")
+        item_type = validated_data.get("item_type") or "simple_suit"
+        if supplier is None:
+            return Decimal("0.00")
+        return supplier.rate_for(item_type)
+
+    def create(self, validated_data):
+        validated_data["rate"] = self._resolve_rate(validated_data)
+        return SupplierSuitEntry.objects.create(**validated_data)
+
+    def update(self, instance, validated_data):
+        if validated_data.get("rate") is None:
+            validated_data.pop("rate", None)
+            if "item_type" in validated_data or "supplier" in validated_data:
+                supplier = validated_data.get("supplier", instance.supplier)
+                item_type = validated_data.get("item_type", instance.item_type)
+                validated_data["rate"] = supplier.rate_for(item_type)
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        instance.save()
         return instance

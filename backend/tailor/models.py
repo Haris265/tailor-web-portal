@@ -1,7 +1,9 @@
 from decimal import Decimal
 
+from django.conf import settings
 from django.db import models
 from django.db.models import Max
+from django.utils import timezone
 
 
 class Customer(models.Model):
@@ -291,6 +293,13 @@ class OrderItem(models.Model):
         max_digits=10, decimal_places=2, default=Decimal("0.00")
     )
     sort_order = models.PositiveSmallIntegerField(default=0)
+    supplier = models.ForeignKey(
+        "Supplier",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="order_items",
+    )
 
     class Meta:
         ordering = ["sort_order", "id"]
@@ -298,6 +307,148 @@ class OrderItem(models.Model):
     def __str__(self):
         label = self.item_name or self.item_type
         return f"{label} — {self.order}"
+
+    def save(self, *args, **kwargs):
+        self.amount = (self.qty or Decimal("0")) * (self.rate or Decimal("0"))
+        super().save(*args, **kwargs)
+
+
+class Supplier(models.Model):
+    class SupplierType(models.TextChoices):
+        KARIGAR = "karigar", "Karigar (Stitching)"
+        FABRIC = "fabric", "Fabric Supplier"
+        OTHER = "other", "Other"
+
+    serial_number = models.CharField(max_length=20, unique=True, blank=True)
+    name = models.CharField(max_length=150)
+    phone = models.CharField(max_length=30, blank=True, default="")
+    address = models.CharField(max_length=255, blank=True, default="")
+    supplier_type = models.CharField(
+        max_length=20,
+        choices=SupplierType.choices,
+        default=SupplierType.KARIGAR,
+    )
+    default_rate_per_suit = models.DecimalField(
+        max_digits=10, decimal_places=2, default=Decimal("0.00")
+    )
+    notes = models.TextField(blank=True, default="")
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return f"{self.serial_number} — {self.name}"
+
+    def save(self, *args, **kwargs):
+        if not self.serial_number:
+            self.serial_number = self._generate_serial_number()
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def _generate_serial_number(cls):
+        last = (
+            cls.objects.filter(serial_number__startswith="SUP-")
+            .aggregate(Max("serial_number"))
+            .get("serial_number__max")
+        )
+        if last:
+            try:
+                next_num = int(last.split("-")[1]) + 1
+            except (IndexError, ValueError):
+                next_num = 1001
+        else:
+            next_num = 1001
+        return f"SUP-{next_num}"
+
+    def rate_for(self, item_type):
+        override = self.rates.filter(item_type=item_type).first()
+        return override.rate if override else self.default_rate_per_suit
+
+
+class SupplierRate(models.Model):
+    supplier = models.ForeignKey(
+        Supplier,
+        on_delete=models.CASCADE,
+        related_name="rates",
+    )
+    item_type = models.CharField(max_length=64)
+    rate = models.DecimalField(
+        max_digits=10, decimal_places=2, default=Decimal("0.00")
+    )
+
+    class Meta:
+        ordering = ["item_type"]
+        unique_together = [("supplier", "item_type")]
+
+    def __str__(self):
+        return f"{self.supplier.name} — {self.item_type} @ {self.rate}"
+
+
+class SupplierPayment(models.Model):
+    class Method(models.TextChoices):
+        CASH = "cash", "Cash"
+        BANK = "bank", "Bank Transfer"
+        OTHER = "other", "Other"
+
+    supplier = models.ForeignKey(
+        Supplier,
+        on_delete=models.CASCADE,
+        related_name="payments",
+    )
+    date = models.DateField(default=timezone.localdate)
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    method = models.CharField(
+        max_length=20,
+        choices=Method.choices,
+        default=Method.CASH,
+    )
+    note = models.CharField(max_length=255, blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-date", "-id"]
+
+    def __str__(self):
+        return f"{self.supplier.name} — {self.amount} on {self.date}"
+
+
+class SupplierSuitEntry(models.Model):
+    supplier = models.ForeignKey(
+        Supplier,
+        on_delete=models.CASCADE,
+        related_name="suit_entries",
+    )
+    date = models.DateField(default=timezone.localdate)
+    item_type = models.CharField(max_length=64, default="simple_suit")
+    qty = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    rate = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    amount = models.DecimalField(
+        max_digits=10, decimal_places=2, default=Decimal("0.00")
+    )
+    order_item = models.OneToOneField(
+        OrderItem,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="supplier_suit_entry",
+    )
+    note = models.CharField(max_length=255, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-date", "-id"]
+
+    def __str__(self):
+        return f"{self.supplier.name} — {self.qty} x {self.item_type}"
 
     def save(self, *args, **kwargs):
         self.amount = (self.qty or Decimal("0")) * (self.rate or Decimal("0"))

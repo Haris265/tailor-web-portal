@@ -3,13 +3,28 @@ from rest_framework.routers import DefaultRouter
 
 from .analytics_views import DashboardStatsView
 from .auth_views import LoginView, LogoutView, MeView
-from .views import CatalogItemViewSet, CustomerViewSet, MeasurementViewSet, OrderViewSet
+from .views import (
+    CatalogItemViewSet,
+    CustomerViewSet,
+    MeasurementViewSet,
+    OrderViewSet,
+    SupplierPaymentViewSet,
+    SupplierSuitEntryViewSet,
+    SupplierViewSet,
+)
 
 router = DefaultRouter()
 router.register(r"customers", CustomerViewSet, basename="customer")
 router.register(r"measurements", MeasurementViewSet, basename="measurement")
 router.register(r"orders", OrderViewSet, basename="order")
 router.register(r"catalog-items", CatalogItemViewSet, basename="catalog-item")
+router.register(r"suppliers", SupplierViewSet, basename="supplier")
+router.register(
+    r"supplier-payments", SupplierPaymentViewSet, basename="supplier-payment"
+)
+router.register(
+    r"supplier-suit-entries", SupplierSuitEntryViewSet, basename="supplier-suit-entry"
+)
 
 urlpatterns = [
     path("auth/login/", LoginView.as_view(), name="auth-login"),
